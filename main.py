@@ -1090,6 +1090,7 @@ class Renderer:
     def json_overlay(self):
         if not self.app.show_json:
             return
+
         veil = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
         veil.fill((15, 23, 42, 130))
         screen.blit(veil, (0, 0))
@@ -1097,14 +1098,56 @@ class Renderer:
         modal = pygame.Rect(170, 80, WIDTH - 340, HEIGHT - 160)
         pygame.draw.rect(screen, Color.FIELD, modal, border_radius=10)
         pygame.draw.rect(screen, (71, 85, 105), modal, 1, border_radius=10)
-        draw_text("drawing.json", (modal.x + 24, modal.y + 20), FONT_LG, (255, 255, 255))
-        draw_text("Press any key", (modal.right - 122, modal.y + 25), FONT_SM, (203, 213, 225))
 
-        max_lines = (modal.h - 76) // 20
-        for i, line in enumerate(self.app.json_lines[:max_lines]):
-            color = (186, 230, 253) if i % 2 == 0 else (226, 232, 240)
+        draw_text("drawing.json", (modal.x + 24, modal.y + 20), FONT_LG, (255, 255, 255))
+        draw_text(
+            "↑ ↓ / scroll to navigate   |   any other key to close",
+            (modal.right - 340, modal.y + 25),
+            FONT_SM,
+            (203, 213, 225),
+        )
+
+        line_h = 20
+        content_top = modal.y + 62
+        scrollbar_w = 12
+        content_area_h = modal.h - 62 - 34   # leave room for footer
+        max_lines = content_area_h // line_h
+
+        total_lines = len(self.app.json_lines)
+        max_scroll = max(0, total_lines - max_lines)
+        self.app.json_scroll = max(0, min(self.app.json_scroll, max_scroll))
+        start = self.app.json_scroll
+
+        # clip drawing to content area so text never leaks outside modal
+        old_clip = screen.get_clip()
+        content_clip = pygame.Rect(modal.x + 24, content_top, modal.w - 48 - scrollbar_w - 6, content_area_h)
+        screen.set_clip(content_clip)
+
+        visible = self.app.json_lines[start: start + max_lines]
+        for i, line in enumerate(visible):
+            color = (186, 230, 253) if (start + i) % 2 == 0 else (226, 232, 240)
             line_surf = FONT_MONO.render(line, True, color)
-            screen.blit(line_surf, (modal.x + 24, modal.y + 62 + i * 20))
+            screen.blit(line_surf, (modal.x + 24, content_top + i * line_h))
+
+        screen.set_clip(old_clip)
+
+        # scrollbar
+        if max_scroll > 0:
+            track = pygame.Rect(modal.right - scrollbar_w - 14, content_top, scrollbar_w, content_area_h)
+            pygame.draw.rect(screen, Color.PANEL, track, border_radius=6)
+            pygame.draw.rect(screen, Color.BORDER, track, 1, border_radius=6)
+            thumb_h = max(28, int(track.h * max_lines / max(1, total_lines)))
+            thumb_y = track.y + int((track.h - thumb_h) * (start / max_scroll))
+            pygame.draw.rect(screen, Color.SELECT, (track.x, thumb_y, track.w, thumb_h), border_radius=6)
+
+        # footer
+        end_line = min(start + max_lines, total_lines)
+        draw_text(
+            f"lines {start + 1} – {end_line} / {total_lines}",
+            (modal.x + 24, modal.bottom - 26),
+            FONT_XS,
+            Color.MUTED,
+        )
 
     def compare_overlay(self):
         if not self.app.show_compare:
@@ -1324,6 +1367,7 @@ class App:
         self.algorithm_preview = None
         self.preview_message = None
         self.json_lines = []
+        self.json_scroll = 0          # ← NEW: tracks scroll position in JSON overlay
         self.compare_lines = []
         self.drawing = DrawingAPI(self)
         self.transforms = TransformAPI(self)
@@ -1380,6 +1424,7 @@ class App:
         self.shapes = load_shapes()
         self.selected_index = len(self.shapes) - 1 if self.shapes else None
         self.load_json_lines()
+        self.json_scroll = 0          # ← NEW: reset scroll every time we open the overlay
         self.show_json = True
         self.toast("Loaded drawing.json")
 
@@ -1511,9 +1556,17 @@ class App:
             elif event.key == pygame.K_RIGHT:
                 self.scroll_preview_horizontal(1)
             return
+
+        # ── JSON overlay: ↑ ↓ scroll, anything else closes ──────────────────
         if self.show_json:
-            self.show_json = False
+            if event.key == pygame.K_UP:
+                self.json_scroll = max(0, self.json_scroll - 3)
+            elif event.key == pygame.K_DOWN:
+                self.json_scroll += 3          # clamped in renderer
+            else:
+                self.show_json = False
             return
+
         if self.show_compare:
             self.show_compare = False
             return
@@ -1576,6 +1629,11 @@ class App:
             self.drawing.finish_if_ready()
 
     def handle_mousewheel(self, event):
+        # JSON overlay scroll via mouse wheel
+        if self.show_json:
+            self.json_scroll = max(0, self.json_scroll - event.y * 3)
+            return
+
         if self.algorithm_preview is not None:
             if pygame.key.get_mods() & pygame.KMOD_SHIFT:
                 self.scroll_preview_horizontal(-event.y)
